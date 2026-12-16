@@ -17,6 +17,10 @@ Copy the skill folders into `~/.claude/skills/` (or a project's `.claude/skills/
 
 ## Requirements
 
-- `orchestrate` and the `run-epic` skills call `/implement` and `/code-review`, which are not part of this repo. They were written against the skills of those names from Matt Pocock's skills collection; any skills with the same names and roles should work.
+- `orchestrate` and the `run-epic` skills call `/implement` and `/code-review`, which are not part of this repo. Both started as the skills of those names in [Matt Pocock's skills](https://github.com/mattpocock/skills) (MIT), and I have since reworked them from my own experience and process. The skills here are written against my versions, and rely on these differences:
+  - **`/implement`** is a fixed, ordered process with a "done when" for each step: identify the seams the ticket crosses (from the project's `SEAMS.md`), write tests at those seams and see them fail, write the minimum code to pass, run the full suite, then review. It does not commit; `orchestrate` commits after its gate.
+  - **`/code-review`** reports three axes, Standards, Spec and Security. `orchestrate` gates on all three.
+
+  With the stock versions the flow still runs, but `orchestrate`'s process check looks for the seam and test-first steps, and its review gate expects a Security axis.
 - The `run-epic` skills expect git, a GitHub issue tracker, and the `gh` CLI.
 - An epic's spec needs a "Running this epic" section. The template is in [`run-epic/EPIC-SECTION.md`](run-epic/EPIC-SECTION.md).
