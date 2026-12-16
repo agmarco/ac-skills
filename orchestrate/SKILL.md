@@ -1,7 +1,6 @@
 ---
 name: orchestrate
-disable-model-invocation: true
-description: Sequences multi-checkpoint tickets through gated agent passes, landing each verified checkpoint on a ticket branch in the main repo
+description: Orchestrate one multi-checkpoint ticket through gated agent passes onto a ticket branch. Use only when the user asks to orchestrate a ticket, or when the run-epic skill hands over a ticket.
 ---
 
 # Orchestrate
@@ -10,12 +9,20 @@ Sequences a multi-checkpoint ticket through **gated** agent passes. Each checkpo
 
 ## Discipline
 
-- **The agent's one job is to invoke `/implement`.** The agent prompt must frame the checkpoint requirements as *args to the `/implement` skill*, not as direct coding instructions. An agent that codes without invoking `/implement` has failed — the gate catches this and the work is rejected.
+- **The agent's one job is to invoke `/implement`.** The agent prompt must frame the checkpoint requirements as *args to the `/implement` skill*, not as direct coding instructions. An agent that codes without invoking `/implement` has failed — the gate catches this and the user decides what happens to the work.
 - **Fog of war.** The prompt must not mention, summarize, or reference later checkpoints. The agent sees only this checkpoint's deliverables. This prevents rushing current work or making changes that belong to a later checkpoint.
 - **Adjacent work is new work.** Anything a gate turns up outside the checkpoint's scope is a finding: triage it (see Findings) and keep it out of the checkpoint.
 - **The coordinator lands the work.** Agents work in worktrees; the coordinator brings each verified checkpoint onto the **ticket branch** in the main repo, so the finished ticket is one branch the user can test. The ticket branch is the only branch that receives commits. Commit under the standing orders below; otherwise only after the user says so.
 - **The coordinator runs the code review.** `/implement` has a built-in `/code-review` step, but it spawns sub-agents, so a checkpoint agent skips it and says so. That is expected, not a process violation. The coordinator runs `/code-review` after the gate (Step 4) and reports its three axes before committing.
 - **Absolute paths, no shell drift.** Run commands from the repo root (or the worktree root), use absolute paths or `git -C`, and never leave the shell in a subdirectory: a `cd src/web` in one call carries into the next. Tell agents the same.
+- **Gates never share anything writable with the developer's running app.** The developer usually has the app running from the main checkout. A gate build or test run must not write to the main checkout's default build output, and must not send requests to the app's ports. Run checkpoint checks in the checkpoint's worktree. Run the final whole-branch suite in a worktree at the ticket branch tip, never in the main checkout. Where the repo has scripts for this (an isolated build or pre-PR script, an isolated e2e runner), use them, and tell agents to use them too.
+- **A manual check is set up before it is asked for.** The user checks by hand in the app they run from the main checkout, so the code to check must be there first. Before asking for any manual check (a checkpoint's, or the finished ticket's):
+  1. The work to check is committed on the ticket branch. Never ask for a manual check of uncommitted worktree work.
+  2. Run `git status` in the main checkout. Uncommitted files there: stop and ask.
+  3. Check out the ticket branch in the main checkout, at the commit to check, and note the branch it was on before.
+  4. In the request, open with the **setup line**: the branch and commit the main checkout is now on, the branch it was on before, which running processes the user must restart to pick the code up, and whether results saved before the switch still show old values.
+
+  A branch switch changes source files only. Never stop, restart or rebuild the user's running processes: that is theirs to do. Return the main checkout to the earlier branch when the user says the check is over.
 
 ## Standing orders
 
@@ -23,9 +30,11 @@ The user has delegated the checkpoint gates to the coordinator. The coordinator 
 
 **Commit and advance without asking** when all of these hold: every line item is DONE; the checkpoint's targeted tests, the full suite, the typecheck and the linter are green; the mutation check shows the tests go red when the guarded code is broken; and the three-axis review has no hard standards violation, no spec gap and no security finding. Then commit the checkpoint to the ticket branch (never the epic branch or `main`), fast-forward the main repo, and spawn the next checkpoint's agent.
 
-**Stop and ask** when: any hard violation, spec gap or security finding appears; an agent skipped `/implement` or crossed its hard stop; a decision would change something settled earlier (surface the divergence); the checkpoint cannot pass without work outside the ticket; or a checkpoint needs a manual check by the user. Always ask before anything outward-facing or destructive: a push, a PR, editing or closing issues, discarding work. The one standing exception is filing a bug for a confirmed finding (see Findings).
+**Corrective pass** when the gate fails on the checkpoint's own work: a MISSING or WRONG line item, a hard standards violation, a security finding, a change past the hard stop, or a touched protected path. The work stays in its worktree, uncommitted. Continue the checkpoint's agent with the list of gate failures, each with its evidence and the rule it breaks, and tell it to fix those and nothing else. If that agent can no longer be continued, give a fresh agent the same worktree and the same list. Then re-run the gate. The coordinator sends failures back; it does not patch them by hand.
 
-**Strictness.** A failed gate is rejected and re-spawned with a corrective prompt, not hand-patched. After the last checkpoint, run one final `/code-review` over the whole branch against the base it forked from, plus the full test suite, and report a pass/fail table. Never declare the ticket done: report what was built and let the user verify.
+**Stop and ask** when: a checkpoint has failed its gate after two corrective passes; the spec or ticket does not answer a question the checkpoint depends on (a spec gap); an agent skipped `/implement`; a decision would change something settled earlier (surface the divergence); the checkpoint cannot pass without work outside the ticket; or a checkpoint needs a manual check by the user. Always ask before anything outward-facing or destructive: a push, a PR, editing or closing issues, discarding work. Redoing a checkpoint from scratch discards work, so it is the user's choice. The one standing exception is filing a bug for a confirmed finding (see Findings).
+
+**Strictness.** After the last checkpoint, run one final `/code-review` over the whole branch against the base it forked from, plus the full test suite, and report a pass/fail table. Run that suite in a worktree at the ticket branch tip (see Discipline), not in the main checkout. Never declare the ticket done: report what was built and let the user verify.
 
 ## Findings
 
@@ -41,7 +50,7 @@ A **finding** is anything outside the checkpoint's scope that an agent's report 
 
 **Receipts before claims.** A finding is an unverified claim until someone other than its author has measured it. For A and B, dispatch a read-only agent (the `show-me-receipts` discipline) and hand it the finding as a claim to test, not a conclusion to confirm. It changes no tracked file, fixes nothing, and tags every statement MEASURED, READ FROM CODE or INFERRED. Receipts agents run alongside the gate and never hold a checkpoint back. A cheap check the coordinator can do itself (working a formula through, one grep) counts as receipts.
 
-**Confirmed A or B: file a bug.** No need to ask. Follow the repo's issue-tracker conventions; the bug carries the evidence with its tags, what is and is not affected, what to investigate first, and draft acceptance criteria. A finding the receipts agent could not reproduce is reported in one line as "not reproduced" and dropped.
+**Confirmed A or B: file a bug.** No need to ask. Follow the repo's issue-tracker conventions. The bug opens with its provenance: the ticket and checkpoint whose gate found it, and "reproduces on the base branch: yes / no", which the receipts agent measures at the commit the ticket branch forked from. It then carries the evidence with its tags, what is and is not affected, what to investigate first, and draft acceptance criteria. A finding that does not reproduce on the base branch was introduced by this ticket: it is a gate failure on the checkpoint that caused it, handled by a corrective pass, and no bug is filed. A finding the receipts agent could not reproduce is reported in one line as "not reproduced" and dropped.
 
 **Done when:** every finding from the gate has an issue number, a place on the follow-up list, or a "not reproduced" line.
 
@@ -57,9 +66,13 @@ The user reads everything the coordinator writes, across several agents at once.
 
 ### 1. Parse
 
-Read the ticket (passed as args, or ask). List each checkpoint with its line-item requirements and verify criterion. Present the checkpoint plan to the user, naming the ticket branch (`feat/<ticket>-<slug>`) and asking which branch it forks from. Before creating the branch, run `git status` in the main repo. Pending edits must not be left uncommitted there: agent worktrees cannot see them, and a locally modified file that a checkpoint commit also touches makes the fast-forward in Step 5 fail (git refuses even when the contents are identical). Ask the user to commit them to the ticket branch (as its first commit, or folded into the first checkpoint's commit) or set them aside. Then create the ticket branch in the main repo at that base.
+Read the ticket (passed as args, or ask). List each checkpoint with its line-item requirements and verify criterion. Present the checkpoint plan to the user, naming the ticket branch (`feat/<ticket>-<slug>`) and asking which branch it forks from.
 
-**Done when:** user confirms the plan, the main repo working tree is clean, and the ticket branch exists at the confirmed base.
+The args may answer parts of this in advance: the fork base, the ticket branch name, a statement that the checkpoint plan is confirmed, and **protected paths** (files no checkpoint may change). Use what the args give and ask only for what they leave out. If the ticket branch already exists with checkpoint commits, the work resumes at the first checkpoint without a commit.
+
+Before creating the branch, run `git status` in the main repo. Pending edits must not be left uncommitted there: agent worktrees cannot see them, and a locally modified file that a checkpoint commit also touches makes the fast-forward in Step 5 fail (git refuses even when the contents are identical). Ask the user to commit them to the ticket branch (as its first commit, or folded into the first checkpoint's commit) or set them aside. Then create the ticket branch in the main repo at that base.
+
+**Done when:** the plan is confirmed (by the user or by the args), the main repo working tree is clean, and the ticket branch exists at the confirmed base.
 
 ### 2. Scope
 
@@ -123,7 +136,7 @@ Verify the checkpoint. There are two parts: **process check** and **line-item ch
 Check the agent's result summary for evidence that `/implement` was invoked (it will mention seam identification or TDD ordering; it will not mention code review, which the coordinator runs). If the agent appears to have coded directly without `/implement`:
 - Flag this to the user as a process violation
 - The work may still be correct, but it skipped the built-in seam and test-first steps
-- User decides: accept the work as-is, or reject and re-spawn with a corrective prompt
+- User decides: put the work through the gate as it is, or discard it and redo the checkpoint
 
 Confirm the worktree forked from the ticket branch tip: `git merge-base --is-ancestor <ticket-branch> HEAD`, run in the worktree.
 
@@ -135,6 +148,8 @@ For each line item in the checkpoint:
 - If the item specifies tests, confirm they exist and test what was required
 
 Run the checkpoint's verify criterion (build, test suite, etc.) plus any regression run the ticket names (e.g. golden-file tests).
+
+- **Protected paths.** List the files the checkpoint changed (`git status --porcelain` in the worktree) and compare them with the protected paths from Step 1. A changed protected path is WRONG, whatever reason the agent gives.
 
 - **Mutation check.** For each behavior-bearing test the checkpoint adds, break the production line it guards and confirm the test goes red; then restore the file from a backup, confirm it is byte-identical (`cmp`), and confirm the re-run is green. Run only the checkpoint's own tests per mutation, in one script that backs up, mutates, runs, restores and verifies. Add one row per mutation to the table (mutation, tests that failed).
 
@@ -150,14 +165,14 @@ Collect every finding from the agent's "Noticed, left alone" list and from the t
 
 ### 5. Integrate
 
-Present the gate report (see Reporting). Any MISSING or WRONG item, and any hard standards violation, spec gap or security finding from the review, blocks integration — re-scope a corrective agent, then re-run the gate. Judgement calls on the checkpoint's own code do not block: they are level C findings.
+Present the gate report (see Reporting). Any MISSING or WRONG item, and any hard standards violation, spec gap or security finding from the review, blocks integration. The standing orders say which response each one gets: a corrective pass, or stop and ask. Judgement calls on the checkpoint's own code do not block: they are level C findings.
 
-When every item passes and the review is clean, the standing orders apply: commit the checkpoint as one commit in the worktree, then advance the ticket branch in the main repo to that commit, fast-forward only. If anything blocks, stop and ask the user instead.
+When every item passes and the review is clean, commit the checkpoint in the worktree, then advance the ticket branch in the main repo to its last commit, fast-forward only. One commit is the default. The coordinator may split a checkpoint into several commits when the split itself shows something an acceptance criterion asks for (for example, a diff that must touch no production file), provided that all the work stays within the checkpoint's line items and the ticket's acceptance criteria, each commit builds alone, and every commit subject carries the checkpoint's label (`CP2`, or `CP2a`, `CP2b`). The gate runs once, over the whole checkpoint. State the split and its reason in the gate report.
 
-**Done when:** the ticket branch tip is the checkpoint's commit and `git log` on the ticket branch shows one commit per completed checkpoint.
+**Done when:** the ticket branch tip is the checkpoint's last commit and every commit on the ticket branch carries the label of a completed checkpoint.
 
 ### 6. Advance
 
-Return to Step 2 for the next checkpoint; its worktree forks from the new ticket branch tip. Pause for the user only when the next checkpoint is a manual check, or a "Stop and ask" condition applies. After the last checkpoint, run the final whole-branch review and full test suite from the standing orders, then report the ticket branch name, its commit list and the pass/fail table, ready for the user to check out and test.
+Return to Step 2 for the next checkpoint; its worktree forks from the new ticket branch tip. Pause for the user only when the next checkpoint is a manual check, or a "Stop and ask" condition applies. After the last checkpoint, run the final whole-branch review and full test suite from the standing orders, then put the ticket branch on the main checkout (see Discipline, "A manual check is set up before it is asked for") and report the setup line, the ticket branch name, its commit list and the pass/fail table, ready for the user to test.
 
 **Done when:** the next checkpoint's agent is running, or the user has the ticket branch name, commit list and final pass/fail table after the last checkpoint.
